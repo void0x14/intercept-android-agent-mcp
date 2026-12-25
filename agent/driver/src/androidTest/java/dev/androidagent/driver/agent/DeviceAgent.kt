@@ -248,7 +248,7 @@ class DeviceAgent {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       automation.clearCache()
     } else {
-      automation.serviceInfo = automation.serviceInfo
+      automation.serviceInfo?.let { automation.serviceInfo = it }
     }
   }
 
@@ -284,11 +284,12 @@ class DeviceAgent {
     val windows = JSONArray()
     appWindows().forEachIndexed { index, window ->
       val bounds = Rect().also { window.getBoundsInScreen(it) }
+      val title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) window.title?.toString() else null
       windows.put(
         JSONObject()
           .put("index", index)
           .put("package", window.root?.packageName?.toString() ?: JSONObject.NULL)
-          .put("title", window.title?.toString() ?: JSONObject.NULL)
+          .put("title", title ?: JSONObject.NULL)
           .put("type", windowTypeName(window.type))
           .put("active", window.isActive)
           .put("focused", window.isFocused)
@@ -654,7 +655,7 @@ class DeviceAgent {
     }
 
     writeClipboard(value)
-    val existing = if (field.isShowingHintText) 0 else field.text?.length ?: 0
+    val existing = if (isShowingHint(field)) 0 else field.text?.length ?: 0
     if (existing > 0) {
       // Replace selects everything so the paste swaps the contents; append parks the cursor at
       // the end so the paste extends them.
@@ -722,9 +723,12 @@ class DeviceAgent {
     field.refresh()
   }
 
+  private fun isShowingHint(field: AccessibilityNodeInfo): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && field.isShowingHintText
+
   /** The field's real contents: empty when only the placeholder is showing. */
   private fun fieldText(field: AccessibilityNodeInfo): String =
-    if (field.isShowingHintText) "" else field.text?.toString() ?: ""
+    if (isShowingHint(field)) "" else field.text?.toString() ?: ""
 
   /** Bidi isolates and marks are presentation the app may add around input; fold before comparing. */
   private fun writeLanded(field: AccessibilityNodeInfo, expected: String): Boolean {
@@ -1078,7 +1082,7 @@ class DeviceAgent {
     val raw = uiAutomation().takeScreenshot() ?: return fail("Screenshot returned nothing")
     // takeScreenshot can hand back a HARDWARE-config bitmap, which createScaledBitmap/compress
     // cannot read pixels from; copy it into software memory first.
-    val source = if (raw.config == Bitmap.Config.HARDWARE) {
+    val source = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
       raw.copy(Bitmap.Config.ARGB_8888, false).also { raw.recycle() }
         ?: return fail("Could not copy hardware bitmap")
     } else {

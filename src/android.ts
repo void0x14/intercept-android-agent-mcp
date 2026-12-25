@@ -965,23 +965,37 @@ export class AndroidDeviceManager {
 		}
 	}
 
-	public getConnectedDevicesWithDetails(): Array<AndroidDevice & { version: string, name: string }> {
+	public getConnectedDevicesWithDetails(): Array<AndroidDevice & { version: string, name: string, rawState?: string }> {
 		try {
-			const names = execFileSync(getAdbPath(), ["devices"])
+			const entries = execFileSync(getAdbPath(), ["devices"], { timeout: 8000 })
 				.toString()
 				.split("\n")
 				.map(line => line.trim())
-				.filter(line => line !== "")
-				.filter(line => !line.startsWith("List of devices attached"))
-				.filter(line => line.split("\t")[1]?.trim() === "device")  // Only include devices that are online and ready
-				.map(line => line.split("\t")[0]);
+				.filter(line => line !== "" && !line.startsWith("List of devices attached") && !line.startsWith("*"))
+				.map(line => {
+					const [deviceId, rawState] = line.split(/\s+/);
+					return { deviceId, rawState: rawState?.trim() ?? "unknown" };
+				})
+				.filter(item => Boolean(item.deviceId));
 
-			return names.map(deviceId => ({
-				deviceId,
-				deviceType: this.getDeviceType(deviceId),
-				version: this.getDeviceVersion(deviceId),
-				name: this.getDeviceName(deviceId),
-			}));
+			return entries.map(({ deviceId, rawState }) => {
+				if (rawState !== "device") {
+					return {
+						deviceId,
+						deviceType: "mobile" as AndroidDeviceType,
+						version: rawState,
+						name: deviceId,
+						rawState,
+					};
+				}
+				return {
+					deviceId,
+					deviceType: "mobile" as AndroidDeviceType,
+					version: this.getDeviceVersion(deviceId),
+					name: this.getDeviceName(deviceId),
+					rawState,
+				};
+			});
 		} catch (error) {
 			console.error("Could not execute adb command, maybe ANDROID_HOME is not set?");
 			return [];

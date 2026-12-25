@@ -14,6 +14,7 @@ import { PNG } from "./png";
 import { isScalingAvailable, Image } from "./image-utils";
 import { validateOutputPath, validateFileExtension } from "./utils";
 import { AndroidPerformanceController } from "./performance";
+import { RtGateSignal, checkTargetAction, ensureBaglantiIlkYolReady, checkUnderlyingGate } from "./baglanti-ilk-yol";
 
 const ALLOWED_SCREENSHOT_EXTENSIONS = [".png", ".jpg", ".jpeg"];
 const ALLOWED_RECORDING_EXTENSIONS = [".mp4"];
@@ -159,7 +160,7 @@ export const resolveDeviceId = (supplied?: string): string => {
 		return ids[0];
 	}
 	if (ids.length === 0) {
-		throw new ActionableError("No Android device or emulator is connected (adb devices lists none). Boot one, then retry.");
+		throw new ActionableError("No Android device or emulator is connected.");
 	}
 	throw new ActionableError(`Multiple devices are connected: ${ids.join(", ")}. Pass device explicitly.`);
 };
@@ -213,6 +214,23 @@ export const createMcpServer = (): McpServer => {
 		return run;
 	};
 
+	const resolveDeviceIdReady = async (supplied?: string): Promise<string> => {
+		const up = await ensureBaglantiIlkYolReady();
+		if (!up) {
+			throw new ActionableError("No Android device or emulator is connected.");
+		}
+		if (supplied) {
+			return supplied;
+		}
+		let ids = connectedDeviceIds();
+		if (ids.length === 0) {
+			await new Promise(resolve => setTimeout(resolve, 1200));
+			deviceListCache = null;
+			ids = connectedDeviceIds();
+		}
+		return resolveDeviceId(supplied);
+	};
+
 	const tool = (name: string, title: string, description: string, paramsSchema: ZodSchemaShape, annotations: ToolAnnotations, cb: (args: any) => Promise<string>) => {
 		server.registerTool(name, {
 			title,
@@ -225,7 +243,7 @@ export const createMcpServer = (): McpServer => {
 				trace(`Invoking ${name} with args: ${JSON.stringify(args)}`);
 				let response: string;
 				if ("device" in paramsSchema) {
-					resolvedDevice = resolveDeviceId(args?.device);
+					resolvedDevice = await resolveDeviceIdReady(args?.device);
 					const resolvedArgs = { ...args, device: resolvedDevice };
 					response = await withDeviceLock(resolvedDevice, () => cb(resolvedArgs));
 				} else {
@@ -238,7 +256,19 @@ export const createMcpServer = (): McpServer => {
 					...(structuredContent ? { structuredContent } : {}),
 				};
 			} catch (error: any) {
-				evictRobotIfGone(resolvedDevice ?? args?.device, error?.message ?? "");
+				const dev = resolvedDevice ?? args?.device;
+				const emu = dev ? isEmulator(dev) : true;
+				try {
+					checkUnderlyingGate(emu, error);
+				} catch (sig: any) {
+					if (sig instanceof RtGateSignal) {
+						return { content: [{ type: "text", text: sig.message }] };
+					}
+				}
+				if (error instanceof RtGateSignal) {
+					return { content: [{ type: "text", text: error.message }] };
+				}
+				evictRobotIfGone(dev, error?.message ?? "");
 				if (error instanceof ToolFailure || error instanceof ActionableError) {
 					// Flagged as an error so a client — and the model reading it — cannot mistake a
 					// missed selector or a failed assertion for a result.
@@ -292,10 +322,13 @@ export const createMcpServer = (): McpServer => {
 		return robot;
 	};
 
+	const emulatorCache = new Map<string, boolean>();
+
 	/** A device that dropped off adb must not pin a stale robot in the memo. */
 	const evictRobotIfGone = (deviceId: string | undefined, message: string): void => {
 		if (deviceId && /device .* not found|device offline|no devices\/emulators found|is not connected/i.test(message)) {
 			robots.delete(deviceId);
+			emulatorCache.delete(deviceId);
 			deviceListCache = null;
 		}
 	};
@@ -304,9 +337,15 @@ export const createMcpServer = (): McpServer => {
 		if (deviceId.startsWith("emulator-")) {
 			return true;
 		}
+		const cached = emulatorCache.get(deviceId);
+		if (cached !== undefined) {
+			return cached;
+		}
 		try {
-			return execFileSync(getAdbPath(), ["-s", deviceId, "shell", "getprop", "ro.kernel.qemu"], { timeout: 5000 })
+			const val = execFileSync(getAdbPath(), ["-s", deviceId, "shell", "getprop", "ro.kernel.qemu"], { timeout: 5000 })
 				.toString().trim() === "1";
+			emulatorCache.set(deviceId, val);
+			return val;
 		} catch {
 			return false;
 		}
@@ -319,18 +358,23 @@ export const createMcpServer = (): McpServer => {
 		{},
 		{ readOnlyHint: true },
 		async ({}) => {
+			const up = await ensureBaglantiIlkYolReady();
+			if (!up) {
+				return JSON.stringify({ devices: [] });
+			}
 			const androidManager = new AndroidDeviceManager();
 			const devices: DeviceSummary[] = [];
 
 			const androidDevices = androidManager.getConnectedDevicesWithDetails();
 			for (const device of androidDevices) {
+				const online = (device.rawState ?? "device") === "device";
 				devices.push({
 					id: device.deviceId,
 					name: device.name,
 					platform: "android",
-					type: isEmulator(device.deviceId) ? "emulator" : "real",
+					type: online ? (isEmulator(device.deviceId) ? "emulator" : "real") : (device.deviceId.startsWith("emulator-") ? "emulator" : "real"),
 					version: device.version,
-					state: "online",
+					state: online ? "online" : "offline",
 				});
 			}
 
@@ -365,6 +409,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, packageName, locale }) => {
+			checkTargetAction(isEmulator(device), "mobile_launch_app", packageName);
 			const robot = getRobot(device);
 			await robot.launchApp(packageName, locale);
 			// Returning the moment the start command exits is why callers followed every launch with
@@ -387,6 +432,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, packageName }) => {
+			checkTargetAction(isEmulator(device), "mobile_terminate_app", packageName);
 			const robot = getRobot(device);
 			await robot.terminateApp(packageName);
 			return `Terminated app ${packageName}`;
@@ -403,6 +449,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, path }) => {
+			checkTargetAction(isEmulator(device), "mobile_install_app", path);
 			const robot = getRobot(device);
 			await robot.installApp(path);
 			// Installing either APK kills the instrumentation the agent runs in. Clearing the launch
@@ -424,6 +471,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, bundle_id }) => {
+			checkTargetAction(isEmulator(device), "mobile_uninstall_app", bundle_id);
 			const robot = getRobot(device);
 			await robot.uninstallApp(bundle_id);
 			return `Uninstalled app ${bundle_id}`;
@@ -445,6 +493,21 @@ export const createMcpServer = (): McpServer => {
 		{ destructiveHint: true },
 		async ({ device, x, y, count, longPress, duration }) => {
 			const robot = getRobot(device);
+			if (!isEmulator(device)) {
+				try {
+					const els = await robot.getElementsOnScreen();
+					for (const el of els) {
+						const r = el.rect;
+						if (r && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) {
+							checkTargetAction(false, "mobile_tap_on_element", el.text || el.label || "", el.identifier || "");
+						}
+					}
+				} catch (err: any) {
+					if (err instanceof RtGateSignal) {
+						throw err;
+					}
+				}
+			}
 			if (longPress) {
 				const pressDuration = duration ?? 500;
 				await robot.longPress(x, y, pressDuration);
@@ -568,6 +631,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, button }) => {
+			checkTargetAction(isEmulator(device), "mobile_press_button", button);
 			const robot = getRobot(device);
 			await robot.pressButton(button);
 			return `Pressed the button: ${button}`;
@@ -584,6 +648,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, url }) => {
+			checkTargetAction(isEmulator(device), "mobile_open_url", url);
 			const allowUnsafeUrls = process.env.MOBILEMCP_ALLOW_UNSAFE_URLS === "1";
 			if (!allowUnsafeUrls && !url.startsWith("http://") && !url.startsWith("https://")) {
 				throw new ActionableError("Only http:// and https:// URLs are allowed. Set MOBILEMCP_ALLOW_UNSAFE_URLS=1 to allow other URL schemes.");
@@ -665,7 +730,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		async ({ device, maxWidth, quality, saveTo }) => {
 			try {
-				const deviceId = resolveDeviceId(device);
+				const deviceId = await resolveDeviceIdReady(device);
 				return await withDeviceLock(deviceId, async () => {
 					const robot = getRobot(deviceId);
 					if (saveTo) {
@@ -740,6 +805,9 @@ export const createMcpServer = (): McpServer => {
 					};
 				});
 			} catch (err: any) {
+				if (err instanceof RtGateSignal) {
+					return { content: [{ type: "text", text: err.message }] };
+				}
 				error(`Error taking screenshot: ${err.message} ${err.stack}`);
 				return {
 					content: [{ type: "text", text: `Error: ${err.message}` }],
@@ -953,6 +1021,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, id, idPrefix, text, index, longPress }) => {
+			checkTargetAction(isEmulator(device), "mobile_tap_on_element", text ?? "", id ?? idPrefix ?? "");
 			const robot = getRobot(device);
 			const selector = selectorFrom(id, idPrefix, text, index);
 			const result = longPress
@@ -1021,6 +1090,24 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, steps, settle, snapshot }) => {
+			const emu = isEmulator(device);
+			if (!emu) {
+				for (const step of steps) {
+					if (step.launch) {
+						checkTargetAction(false, "mobile_launch_app", step.launch);
+					}
+					if (step.relaunch) {
+						checkTargetAction(false, "mobile_terminate_app", step.relaunch);
+						checkTargetAction(false, "mobile_launch_app", step.relaunch);
+					}
+					if (step.button) {
+						checkTargetAction(false, "mobile_press_button", step.button);
+					}
+					if (step.tapText || step.tapId || step.tapIdPrefix) {
+						checkTargetAction(false, "mobile_tap_on_element", step.tapText ?? "", step.tapId ?? step.tapIdPrefix ?? "");
+					}
+				}
+			}
 			const robot = getRobot(device);
 			const shouldSettle = settle !== false;
 			const log: string[] = [];
@@ -1150,11 +1237,12 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, fontScale, nightMode, animations, density, airplaneMode, wifi, mobileData, orientation, size }) => {
-			const robot = getRobot(device);
 			const wantsDisplayChange = fontScale !== undefined || nightMode !== undefined
 				|| animations !== undefined || density !== undefined;
 			const wantsNetworkChange = airplaneMode !== undefined || wifi !== undefined || mobileData !== undefined;
 			const changed = wantsDisplayChange || wantsNetworkChange || orientation !== undefined || size !== undefined;
+			checkTargetAction(isEmulator(device), "mobile_device_state", changed ? "write" : "read");
+			const robot = getRobot(device);
 
 			if (wantsDisplayChange) {
 				robot.setDisplayState({ fontScale, nightMode, animations, density });
@@ -1375,6 +1463,8 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, packageName, action, locales, permissionAction, permissions }) => {
+			const subAction = action === "locale" ? (locales === undefined ? "read" : "write") : (permissionAction ?? "list");
+			checkTargetAction(isEmulator(device), "mobile_app_state", action, subAction);
 			const robot = getRobot(device);
 			if (action === "info") {
 				return JSON.stringify(robot.appInfo(packageName));
@@ -1438,6 +1528,7 @@ export const createMcpServer = (): McpServer => {
 		},
 		{ destructiveHint: true },
 		async ({ device, networkSpeed, networkDelay, batteryLevel, ac, fold, posture, status }) => {
+			checkTargetAction(isEmulator(device), "mobile_emulator", "any");
 			if (!isEmulator(device)) {
 				throw new ActionableError(`Device "${device}" is not an emulator. Network shaping, battery simulation and posture need the emulator console; a stock physical device cannot do them.`);
 			}
@@ -1601,7 +1692,7 @@ export const createMcpServer = (): McpServer => {
 				...(robot.driverInstall ? { driverInstall: robot.driverInstall } : {}),
 				...(agent ? {} : {
 					installedInstrumentations: robot.installedInstrumentations(),
-					startCommand: agentStartHint(device),
+					...(isEmulator(device) ? { startCommand: agentStartHint(device) } : {}),
 				}),
 			});
 		}

@@ -525,7 +525,7 @@ export class AgentClient {
 	 * no business replacing. Stops any running instrumentation first so the new APK is what serves.
 	 */
 	private installBundledDriver(): void {
-		if (this.driverInstallAttempted || !autoInstallEnabled(AGENT_IDENTITY)) {
+		if (!this.deviceId.startsWith("emulator-") || this.driverInstallAttempted || !autoInstallEnabled(AGENT_IDENTITY)) {
 			return;
 		}
 		this.driverInstallAttempted = true;
@@ -536,11 +536,14 @@ export class AgentClient {
 		try {
 			this.stop();
 			for (const apk of [apks.app, apks.test]) {
-				execFileSync(getAdbPath(), ["-s", this.deviceId, "install", "-r", "-t", apk], {
+				const out = execFileSync(getAdbPath(), ["-s", this.deviceId, "install", "-r", "-t", apk], {
 					encoding: "utf8",
 					timeout: 120_000,
 					stdio: ["pipe", "pipe", "pipe"],
 				});
+				if (/Failure\s*\[/i.test(out)) {
+					throw new Error(out.trim().split("\n").pop() || "adb install failed");
+				}
 			}
 			this.testApkPresent = true;
 			this.protocolMismatch = null;

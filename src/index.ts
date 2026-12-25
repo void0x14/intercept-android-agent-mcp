@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+process.env.ADB_LIBUSB ??= "0";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createMcpServer } from "./server";
 import { error } from "./logger";

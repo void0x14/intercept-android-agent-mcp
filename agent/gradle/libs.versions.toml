@@ -1,9 +1,9 @@
 [versions]
 agp = "9.3.2"
 kotlin = "2.3.20"
-compileSdk = "37"
-minSdk = "26"
-targetSdk = "37"
+compileSdk = "36"
+minSdk = "23"
+targetSdk = "36"
 androidx-junit = "1.3.0"
 # AndroidJUnitRunner itself. androidx.test.ext:junit does NOT pull it in, and without it the
 # instrumentation APK dies at startup with ClassNotFoundException on the runner it names.
