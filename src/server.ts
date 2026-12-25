@@ -121,26 +121,17 @@ export const getAgentVersion = (): string => {
 // Device resolution
 // ---------------------------------------------------------------------------
 
-let deviceListCache: { ids: string[]; at: number } | null = null;
-
-/** Test hook: the 5s cache would otherwise leak one scenario's device list into the next. */
-export const resetDeviceListCacheForTests = (): void => {
-	deviceListCache = null;
-};
+/** Kept as a no-op export for callers; device reads are always live (zero stale cache). */
+export const resetDeviceListCacheForTests = (): void => {};
 
 const connectedDeviceIds = (): string[] => {
-	if (deviceListCache && Date.now() - deviceListCache.at < 5000) {
-		return deviceListCache.ids;
-	}
-	const ids = execFileSync(getAdbPath(), ["devices"], { timeout: 10000 })
+	return execFileSync(getAdbPath(), ["devices"], { timeout: 10000 })
 		.toString()
 		.split("\n")
 		.map(line => line.trim())
 		.filter(line => line !== "" && !line.startsWith("List of devices attached"))
 		.filter(line => line.split("\t")[1]?.trim() === "device")
 		.map(line => line.split("\t")[0]);
-	deviceListCache = { ids, at: Date.now() };
-	return ids;
 };
 
 /**
@@ -225,7 +216,6 @@ export const createMcpServer = (): McpServer => {
 		let ids = connectedDeviceIds();
 		if (ids.length === 0) {
 			await new Promise(resolve => setTimeout(resolve, 1200));
-			deviceListCache = null;
 			ids = connectedDeviceIds();
 		}
 		return resolveDeviceId(supplied);
@@ -329,7 +319,6 @@ export const createMcpServer = (): McpServer => {
 		if (deviceId && /device .* not found|device offline|no devices\/emulators found|is not connected/i.test(message)) {
 			robots.delete(deviceId);
 			emulatorCache.delete(deviceId);
-			deviceListCache = null;
 		}
 	};
 
