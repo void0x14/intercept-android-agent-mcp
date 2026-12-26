@@ -568,6 +568,30 @@ export class AndroidRobot implements Robot {
 		}
 	}
 
+	public async runShell(command: string, timeoutMs = 15000): Promise<string> {
+		const trimmed = command.trim();
+		if (!trimmed) {
+			throw new ActionableError("Command must not be empty");
+		}
+		try {
+			const out = execFileSync(getAdbPath(), ["-s", this.deviceId, "shell", trimmed], {
+				maxBuffer: 4 * 1024 * 1024,
+				timeout: timeoutMs,
+				stdio: ["pipe", "pipe", "pipe"],
+			}).toString("utf8");
+			const MAX = 65536;
+			if (out.length > MAX) {
+				return `${out.slice(0, MAX)}\n...[truncated ${out.length - MAX} bytes]`;
+			}
+			return out;
+		} catch (error: any) {
+			const stdout = error.stdout ? error.stdout.toString("utf8") : "";
+			const stderr = error.stderr ? error.stderr.toString("utf8") : "";
+			const combined = (stdout + (stderr ? (stdout ? "\n" : "") + stderr : "")).trim();
+			throw new ActionableError(combined || error.message);
+		}
+	}
+
 	public async openUrl(url: string): Promise<void> {
 		// -W blocks until the resolved activity is launched and drawn, so the caller's next read
 		// sees the destination rather than racing the transition.

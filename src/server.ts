@@ -451,6 +451,24 @@ export const createMcpServer = (): McpServer => {
 	);
 
 	tool(
+		"mobile_shell",
+		"Run Device Shell Command",
+		"Run a diagnostic, inspection, or package shell command on the Android device (e.g., getprop, dumpsys, settings get/list, logcat -d -b system, pm list/path/dump, pm uninstall --user 0 <pkg>, ps, ip, df).",
+		{
+			device: deviceParam(),
+			command: z.string().describe("Shell command to run on the Android device"),
+			timeoutMs: z.coerce.number().int().min(1000).max(60000).optional().describe("Command timeout in milliseconds (default 15000)"),
+		},
+		{ destructiveHint: true },
+		async ({ device, command, timeoutMs }) => {
+			checkTargetAction(isEmulator(device), "mobile_shell", command);
+			const robot = getRobot(device);
+			const out = await robot.runShell(command, timeoutMs);
+			return out || "(no output)";
+		}
+	);
+
+	tool(
 		"mobile_uninstall_app",
 		"Uninstall App",
 		"Uninstall an app from mobile device. Set userZero:true (or let it auto-fallback) to run pm uninstall --user 0 for preinstalled/system packages.",
