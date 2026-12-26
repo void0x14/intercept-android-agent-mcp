@@ -453,17 +453,17 @@ export const createMcpServer = (): McpServer => {
 	tool(
 		"mobile_uninstall_app",
 		"Uninstall App",
-		"Uninstall an app from mobile device",
+		"Uninstall an app from mobile device. Set userZero:true (or let it auto-fallback) to run pm uninstall --user 0 for preinstalled/system packages.",
 		{
 			device: deviceParam(),
 			bundle_id: z.string().describe("Package name of the app to be uninstalled"),
+			userZero: z.boolean().optional().describe("Run pm uninstall --user 0 (for preinstalled/system packages)"),
 		},
 		{ destructiveHint: true },
-		async ({ device, bundle_id }) => {
-			checkTargetAction(isEmulator(device), "mobile_uninstall_app", bundle_id);
+		async ({ device, bundle_id, userZero }) => {
+			checkTargetAction(isEmulator(device), "mobile_uninstall_app", bundle_id, userZero ? "user0" : "default");
 			const robot = getRobot(device);
-			await robot.uninstallApp(bundle_id);
-			return `Uninstalled app ${bundle_id}`;
+			return await robot.uninstallApp(bundle_id, { userZero });
 		}
 	);
 
@@ -1230,7 +1230,17 @@ export const createMcpServer = (): McpServer => {
 				|| animations !== undefined || density !== undefined;
 			const wantsNetworkChange = airplaneMode !== undefined || wifi !== undefined || mobileData !== undefined;
 			const changed = wantsDisplayChange || wantsNetworkChange || orientation !== undefined || size !== undefined;
-			checkTargetAction(isEmulator(device), "mobile_device_state", changed ? "write" : "read");
+			const writeFields: string[] = [];
+			if (fontScale !== undefined) writeFields.push("fontScale");
+			if (nightMode !== undefined) writeFields.push("nightMode");
+			if (animations !== undefined) writeFields.push("animations");
+			if (density !== undefined) writeFields.push("density");
+			if (airplaneMode !== undefined) writeFields.push("airplaneMode");
+			if (wifi !== undefined) writeFields.push("wifi");
+			if (mobileData !== undefined) writeFields.push("mobileData");
+			if (orientation !== undefined) writeFields.push("orientation");
+			if (size !== undefined) writeFields.push("size");
+			checkTargetAction(isEmulator(device), "mobile_device_state", changed ? "write" : "read", writeFields.join(","));
 			const robot = getRobot(device);
 
 			if (wantsDisplayChange) {
@@ -1453,7 +1463,7 @@ export const createMcpServer = (): McpServer => {
 		{ destructiveHint: true },
 		async ({ device, packageName, action, locales, permissionAction, permissions }) => {
 			const subAction = action === "locale" ? (locales === undefined ? "read" : "write") : (permissionAction ?? "list");
-			checkTargetAction(isEmulator(device), "mobile_app_state", action, subAction);
+			checkTargetAction(isEmulator(device), "mobile_app_state", action, subAction, packageName);
 			const robot = getRobot(device);
 			if (action === "info") {
 				return JSON.stringify(robot.appInfo(packageName));

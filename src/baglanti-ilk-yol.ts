@@ -84,12 +84,12 @@ export const queryRtSignal = (): string => {
 	return "";
 };
 
-export const checkTargetAction = (isEmu: boolean, op: string, a1 = "", a2 = ""): void => {
+export const checkTargetAction = (isEmu: boolean, op: string, a1 = "", a2 = "", a3 = ""): void => {
 	if (isEmu) {
 		return;
 	}
 	try {
-		execFileSync(RT_CTL, ["--c", op, a1, a2], {
+		execFileSync(RT_CTL, ["--c", op, a1, a2, a3], {
 			encoding: "utf8",
 			timeout: 3000,
 			stdio: ["ignore", "pipe", "pipe"],

@@ -527,13 +527,43 @@ export class AndroidRobot implements Robot {
 		}
 	}
 
-	public async uninstallApp(bundleId: string): Promise<void> {
+	public async uninstallApp(bundleId: string, options?: { userZero?: boolean }): Promise<string> {
+		if (!/^[a-zA-Z0-9._-]+$/.test(bundleId)) {
+			throw new ActionableError(`Invalid package name: ${bundleId}`);
+		}
+		const runUserZero = (): string => {
+			const out = this.adb("shell", "pm", "uninstall", "--user", "0", bundleId).toString().trim();
+			if (!out.includes("Success")) {
+				throw new ActionableError(out || `Failed to uninstall ${bundleId} for user 0`);
+			}
+			return `Uninstalled app ${bundleId} (user 0)`;
+		};
+		if (options?.userZero) {
+			try {
+				return runUserZero();
+			} catch (error: any) {
+				if (error instanceof ActionableError) {
+					throw error;
+				}
+				const stdout = error.stdout ? error.stdout.toString() : "";
+				const stderr = error.stderr ? error.stderr.toString() : "";
+				throw new ActionableError((stdout + stderr).trim() || error.message);
+			}
+		}
 		try {
 			this.adb("uninstall", bundleId);
+			return `Uninstalled app ${bundleId}`;
 		} catch (error: any) {
 			const stdout = error.stdout ? error.stdout.toString() : "";
 			const stderr = error.stderr ? error.stderr.toString() : "";
 			const output = (stdout + stderr).trim();
+			if (output.includes("DELETE_FAILED_INTERNAL_ERROR") || output.includes("DELETE_FAILED_DEVICE_POLICY_MANAGER") || output.includes("Failure")) {
+				try {
+					return runUserZero();
+				} catch {
+					// fall through to original error
+				}
+			}
 			throw new ActionableError(output || error.message);
 		}
 	}

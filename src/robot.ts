@@ -133,7 +133,7 @@ export interface Robot {
 	/**
 	 * Uninstall an app from the device.
 	 */
-	uninstallApp(bundleId: string): Promise<void>;
+	uninstallApp(bundleId: string, options?: { userZero?: boolean }): Promise<string>;
 
 	/**
 	 * Open a URL in the device's web browser. Can be an https:// url, or a
